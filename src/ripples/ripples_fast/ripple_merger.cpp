@@ -110,7 +110,6 @@ static std::pair<int,int> filter(const Ripples_Mapper_Output_Interface &out_ifc,
     std::vector<int> acceptor_idx_debug(acceptor_filtered_idx);
 #endif
     unsigned short threshold_par = pasimony_threshold + 1;
-    __v8hu load_cmp_mask= {1,2,3,4,5,6,7,8};
     __v8hu threshold_par_vec=threshold_par-(__v8hu) {};
     __v8h donor_min_par_vec=(__v8h)threshold_par_vec;
     __v8h acceptor_min_par_vec=(__v8h)threshold_par_vec;
@@ -170,33 +169,26 @@ static std::pair<int,int> filter(const Ripples_Mapper_Output_Interface &out_ifc,
         assert(donor_idx_debug.size()==donor_filtered_idx.size());
         assert(acceptor_idx_debug.size()==acceptor_filtered_idx.size());
     }
-    __v8hu first_half_raw=*(__v8hu_u*)(base_i_offset+idx_start);
-    __v8hu first_half_exclusive=exlusive_count_extract_mask&first_half_raw;
-    __v8hu all_muts_raw=*((__v8hu_u*)(base_all_mut_offset+idx_start));
-    __v8hu all_muts=exlusive_count_extract_mask& all_muts_raw;
-    __v8hu second_half_before_raw=*((__v8hu_u*)(base_j_offset+idx_start));
-    __v8hu second_half_before_included_flag=(second_half_before_raw>>15);
-    __v8hu second_half_before_inclusive=(second_half_before_raw&exlusive_count_extract_mask)+ second_half_before_included_flag;
-    __v8hu acceptor_par=all_muts-second_half_before_inclusive+first_half_exclusive;
-    __v8hu donor_par=second_half_before_inclusive-first_half_exclusive;
-    __v8hu load_mask=load_cmp_mask>((unsigned short)(idx_end-idx_start))-(__v8hu) {};
-    load_mask>>=1;
-    acceptor_par|=load_mask;
-    acceptor_par&=exlusive_count_extract_mask;
-    donor_par|=load_mask;
-    donor_par&=exlusive_count_extract_mask;
-    int donor_pass=__builtin_ia32_pmovmskb128((__v16b)(donor_par<threshold_par_vec));
-    int acceptor_pass=__builtin_ia32_pmovmskb128((__v16b)(acceptor_par<threshold_par_vec));
-    if (donor_pass) {
-        push_val(donor_filtered_idx, donor_filtered_par_score, idx_start, donor_pass, donor_par);
-        donor_min_par_vec=__builtin_ia32_pminsw128(donor_min_par_vec,(__v8h)donor_par);
+    int donor_min_par = min_8(donor_min_par_vec);
+    int acceptor_min_par = min_8(acceptor_min_par_vec);
+    for (; idx_start < idx_end; idx_start++) {
+        auto donor_par = donor(counts, i, j, idx_start, node_size, num_mutations);
+        auto acceptor_par = acceptor(counts, i, j, idx_start, node_size, num_mutations);
+#ifndef NDEBUG
+        donor_par_min_debug = std::min(donor_par_min_debug, donor_par);
+        acceptor_par_min_debug = std::min(acceptor_par_min_debug, acceptor_par);
+#endif
+        if (donor_par <= pasimony_threshold) {
+            donor_min_par = std::min(donor_min_par, donor_par);
+            donor_filtered_idx.push_back(idx_start);
+            donor_filtered_par_score.push_back(donor_par);
+        }
+        if (acceptor_par <= pasimony_threshold) {
+            acceptor_min_par = std::min(acceptor_min_par, acceptor_par);
+            acceptor_filtered_idx.push_back(idx_start);
+            acceptor_filtered_par_score.push_back(acceptor_par);
+        }
     }
-    if (acceptor_pass) {
-        push_val(acceptor_filtered_idx, acceptor_filtered_par_score, idx_start, acceptor_pass, acceptor_par);
-        acceptor_min_par_vec=__builtin_ia32_pminsw128(acceptor_min_par_vec,(__v8h)acceptor_par);
-    }
-    auto donor_min_par=min_8(donor_min_par_vec);
-    auto acceptor_min_par=min_8(acceptor_min_par_vec);
     assert(donor_min_par==donor_par_min_debug);
     assert(acceptor_min_par==acceptor_par_min_debug);
     #endif
@@ -455,11 +447,16 @@ void ripplrs_merger(const Pruned_Sample &pruned_sample,
                     int nthreads, int branch_len, int min_range,
                     int max_range) {
     auto pruned_node = pruned_sample.sample_name;
-    int skip_start_idx=std::abs(idx_map[pruned_node->dfs_idx]);
+    int skip_start_idx = std::abs(idx_map[pruned_node->dfs_idx]);
     //The next index after the one corresponding to dfs_idx -1
-    int skip_end_idx=std::abs(idx_map[pruned_node->dfs_end_idx]);
+    int skip_end_idx = (pruned_node->dfs_end_idx < idx_map.size())
+                           ? std::abs(idx_map[pruned_node->dfs_end_idx])
+                           : (int)node_size;
 
     const auto &sample_mutations = pruned_sample.sample_mutations;
+    if (sample_mutations.empty() || (int)sample_mutations.size() < branch_len) {
+        return;
+    }
     int i = -1;
     int j = 0;
     const auto last_pos = sample_mutations.back().position - min_range;
