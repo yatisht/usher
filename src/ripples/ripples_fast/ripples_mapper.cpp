@@ -85,8 +85,7 @@ void set_mut_count(int this_idx,
         raise(SIGTRAP);
     }
     this_mut_out.reserve(reserve_size);
-    if(this_idx!=0) {
-        for (; this_mut_start<this_mut_end; this_mut_start++) {
+    for (; this_mut_start<this_mut_end; this_mut_start++) {
             const auto& this_mut=*this_mut_start;
             while (iter->position < this_mut.position) {
                 only_from_parent(*iter,this_idx,mut_accumulated,this_mut_out,cfg);
@@ -126,6 +125,9 @@ void set_mut_count(int this_idx,
                 //Only at this node, back mutations for descendant, but maybe split
                 if (this_mut.mut_nuc != this_mut.ref_nuc) {
                     this_mut_out.emplace_back(this_mut);
+                    if (this_idx == 0) {
+                        mut_accumulated++;
+                    }
                     has_unique=true;
                 } else {
                     has_common=true;
@@ -136,11 +138,12 @@ void set_mut_count(int this_idx,
             only_from_parent(*iter,this_idx,mut_accumulated,this_mut_out,cfg);
             iter++;
         }
-        //Artifically increase mutation by one for spliting?
+    //Artifically increase mutation by one for spliting?
+    if (this_idx != 0) {
         is_sibling=((has_unique && !is_leaf && (has_common)) || \
                     (is_leaf && (has_common)) || (!has_unique && !is_leaf ));
-        cfg.get_final_mut_count_ref(this_idx).set(mut_accumulated,false);
     }
+    cfg.get_final_mut_count_ref(this_idx).set(mut_accumulated,false);
     cfg.set_sibling(this_idx,is_sibling);
 }
 
@@ -253,20 +256,11 @@ struct Mapper_Op {
         //}
 
         tbb::task_group tg;
-        if (this_idx == 0) {
-            for (const auto child : node->children) {
-                tg.run([child, &parent_muts=this->parent_muts, &cfg=this->cfg]() {
-                    Mapper_Op child_op(parent_muts, cfg, child);
-                    child_op.execute();
-                });
-            }
-        } else {
-            for (const auto child : node->children) {
-                tg.run([child, &this_mut_out, &cfg=this->cfg]() {
-                    Mapper_Op child_op(this_mut_out, cfg, child);
-                    child_op.execute();
-                });
-            }
+        for (const auto child : node->children) {
+            tg.run([child, &this_mut_out, &cfg=this->cfg]() {
+                Mapper_Op child_op(this_mut_out, cfg, child);
+                child_op.execute();
+            });
         }
         tg.wait();
     }

@@ -49,6 +49,7 @@ struct next_node {
     MAT::Node *operator()(tbb::flow_control &fc) const {
         if (iter == end) {
             fc.stop();
+            return nullptr;
         }
         auto to_resturn = *iter;
         iter++;
